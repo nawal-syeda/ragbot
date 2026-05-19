@@ -37,7 +37,7 @@ class SmartPDFProcessor:
     def __init__(
         self,
         gemini_api_key: str,
-        gemini_model: str = "gemini-1.5-flash",
+        gemini_model: str = "gemini-2.5-flash-lite",
         max_workers: int = 1,
         document_type: str = "book",
     ):

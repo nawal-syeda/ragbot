@@ -9,7 +9,7 @@ from google.genai import types
 
 logger = logging.getLogger(__name__)
 
-IMAGE_SIZE_THRESHOLD = 50 * 1024  # 50KB — skip logos, icons, decorations
+IMAGE_SIZE_THRESHOLD = 75 * 1024  # 50KB — skip logos, icons, decorations
 IMAGE_BATCH_SIZE     = 8          # images per Gemini call
 RETRY_ATTEMPTS       = 3
 FREE_TIER_DELAY      = 5          # seconds between sequential calls
