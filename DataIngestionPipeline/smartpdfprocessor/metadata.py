@@ -24,7 +24,7 @@ def build_metadata(
         "author": author,
         "title": title,
         "document_type": document_type,
-        "ingested_at": datetime.utcnow().isoformat(),
+        "ingested_at": datetime.now().isoformat(),
     }
 
 
@@ -47,5 +47,5 @@ def build_fast_metadata(
         "author": author,
         "title": title,
         "document_type": document_type,
-        "ingested_at": datetime.utcnow().isoformat(),
+        "ingested_at": datetime.now().isoformat(),
     }
