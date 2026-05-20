@@ -65,35 +65,27 @@ def get_embedding_model():
 #  VECTOR STORE                                                        #
 # ------------------------------------------------------------------ #
 
-def get_vector_store(embeddings, use_cloud: bool = True):
+def get_vector_store(embeddings):
     """
-    Returns a ChromaDB vector store.
-
-    use_cloud=True  → ChromaDB Cloud (production)
-    use_cloud=False → local persistent directory (development)
-
-    Automatically falls back to local if cloud credentials missing.
+    Returns a ChromaDB Cloud vector store.
+    Raises if credentials are missing.
     """
-    if use_cloud and CHROMA_TENANT and CHROMA_API_KEY:
-        logger.info(f"Connecting to ChromaDB Cloud — tenant: {CHROMA_TENANT}, db: {CHROMA_DATABASE}")
-        client = chromadb.CloudClient(
-            tenant=CHROMA_TENANT,
-            database=CHROMA_DATABASE,
-            api_key=CHROMA_API_KEY,
-        )
-        vector_store = Chroma(
-            client=client,
-            collection_name=COLLECTION_NAME,
-            embedding_function=embeddings,
-        )
-    else:
-        logger.info("Using local ChromaDB (cloud credentials not found)")
-        vector_store = Chroma(
-            collection_name=COLLECTION_NAME,
-            embedding_function=embeddings,
-            persist_directory="./chroma_db",
+    if not CHROMA_TENANT or not CHROMA_API_KEY:
+        raise EnvironmentError(
+            "ChromaDB Cloud credentials missing. Set CHROMA_TENANT and CHROMA_API_KEY in .env"
         )
 
+    logger.info(f"Connecting to ChromaDB Cloud — tenant: {CHROMA_TENANT}, db: {CHROMA_DATABASE}")
+    client = chromadb.CloudClient(
+        tenant=CHROMA_TENANT,
+        database=CHROMA_DATABASE,
+        api_key=CHROMA_API_KEY,
+    )
+    vector_store = Chroma(
+        client=client,
+        collection_name=COLLECTION_NAME,
+        embedding_function=embeddings,
+    )
     logger.info(f"ChromaDB ready — collection: {COLLECTION_NAME}")
     return vector_store
 
@@ -189,7 +181,14 @@ def ingest_pdf(
     logger.info(f"Done: {filename} — {len(chunks)} chunks in {total_time:.1f}s")
     _print_sample(chunks[0])
 
-    return len(chunks)
+    return {
+        "document_id": document_id,
+        "filename": filename,
+        "chunk_count": len(chunks),
+        "tier": tier,
+        "status": "embedded",
+    }
+
 
 
 def ingest_folder(
@@ -289,7 +288,7 @@ def main():
     parser.add_argument("--tier", type=str, default="fast", choices=["fast", "rich"])
     parser.add_argument("--enrich", action="store_true", help="Run LLM metadata enrichment")
     parser.add_argument("--query", type=str, help="Quick test query after ingestion")
-    parser.add_argument("--local", action="store_true", help="Use local ChromaDB instead of cloud")
+    parser.add_argument("--local", action="store_true", help=argparse.SUPPRESS)  # removed: local SQLite no longer supported
     args = parser.parse_args()
 
     if not args.pdf and not args.folder and not args.query:
@@ -297,7 +296,7 @@ def main():
 
     # Initialize
     embeddings = get_embedding_model()
-    vector_store = get_vector_store(embeddings, use_cloud=not args.local)
+    vector_store = get_vector_store(embeddings)
     processor = get_processor()
 
     # Ingest

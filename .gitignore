@@ -12,4 +12,5 @@ wheels/
 
 #Data
 Data/
-./chroma_db
+./chroma_db/
+CLAUDE.md
