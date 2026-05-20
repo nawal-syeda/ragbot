@@ -1,12 +1,13 @@
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pydantic import BaseModel
-from google.genai import types
+from groq import Groq
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List
 import logging
 import time
 import re
+from tqdm.auto import tqdm
 
 logger = logging.getLogger(__name__)
 
@@ -34,25 +35,27 @@ class EnrichmentResponse(BaseModel):
 
 class Chunker:
     """
-    Hybrid chunking strategy:
+    Two-step chunking:
 
-    1. RecursiveCharacterTextSplitter splits text (instant, no LLM)
-    2. Gemini 2.5 Flash enriches each chunk with semantic metadata
-       (section_title, topic, summary) — much smaller calls
+    1. chunk_fast()  — RecursiveCharacterTextSplitter only. Instant, no LLM.
+                       Returns chunks with base metadata + page ranges.
+                       Used for Tier 1 immediate ingestion.
 
-    Parallelized via ThreadPoolExecutor (5 workers) to stay under 10 RPM
-    but maximize throughput.
+    2. enrich()      — Takes existing chunks and enriches with LLM-generated
+                       semantic metadata (section_title, topic, summary)
+                       via Llama 4 Scout on Groq. Parallel batched.
+                       Used for Tier 2 background enrichment.
 
-    Free tier limits respected:
-      - 10 RPM (5 parallel workers, batches of chunks per call)
-      - 250K TPM
-      - 250 RPD
+    Groq free tier (Llama 4 Scout):
+      - 30 RPM
+      - 30K TPM (highest on free tier)
+      - 1000 RPD
     """
 
-    LLM_MODEL = "gemini-2.5-flash-lite"
-    CHUNKS_PER_LLM_CALL = 25      # enrich N chunks per Gemini call
-    MAX_WORKERS = 5              # parallel LLM calls
-    MAX_OUTPUT_TOKENS = 8192     # plenty for metadata only
+    LLM_MODEL = "llama-3.1-8b-instant"
+    CHUNKS_PER_LLM_CALL = 8
+    MAX_WORKERS = 3
+    BATCH_SLEEP_SECONDS = 2
 
     SYSTEM_PROMPT = """You are a metadata enrichment assistant for a RAG knowledge system.
 
@@ -67,15 +70,19 @@ For each chunk return:
 Rules:
 - Do NOT modify or paraphrase the original text — only generate metadata
 - Match every input chunk_index in your response
-- Return only valid JSON matching the schema — no preamble, no explanation"""
+- Return only valid JSON matching the schema — no preamble, no explanation
+
+Example output:
+{"chunks": [{"chunk_index": 0, "section_title": "Chapter 1", "topic": "Introduction to AI", "summary": "Overview of AI history and current state."}]}"""
 
     def __init__(
         self,
-        gemini_client,
+        groq_api_key: str,
         chunk_size: int = 1800,
         chunk_overlap: int = 200,
+        
     ):
-        self.client = gemini_client
+        self.client = Groq(api_key=groq_api_key)
         self.text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
@@ -83,45 +90,65 @@ Rules:
         )
 
     # ------------------------------------------------------------------ #
-    #  PUBLIC                                                              #
+    #  STEP 1 — FAST CHUNKING (no LLM)                                    #
     # ------------------------------------------------------------------ #
 
-    def chunk(self, text: str, metadata: dict) -> List[Document]:
+    def chunk_fast(self, text: str, metadata: dict) -> List[Document]:
         """
-        Splits text via RecursiveCharacterTextSplitter, then enriches
-        each chunk with LLM-generated semantic metadata in parallel batches.
+        Instant text splitting via RecursiveCharacterTextSplitter.
+        No LLM calls. Returns chunks with base metadata + page ranges.
         """
         if len(text.strip()) < 100:
             logger.warning("Text too short to chunk — skipping")
             return []
 
-        # Step 1 — instant text splitting
         raw_chunks = self.text_splitter.create_documents(
             texts=[text],
             metadatas=[metadata],
         )
 
-        # Inject page_start and page_end from [Page N] markers in content
         for i, chunk in enumerate(raw_chunks):
             page_start, page_end = self._extract_page_range(chunk.page_content)
             chunk.metadata["chunk_index"] = i
             chunk.metadata["page_start"] = page_start
             chunk.metadata["page_end"] = page_end
+            # Placeholder semantic fields — filled by enrich() later
+            chunk.metadata["section_title"] = ""
+            chunk.metadata["topic"] = ""
+            chunk.metadata["summary"] = ""
 
-        logger.info(f"Split into {len(raw_chunks)} raw chunks — enriching in parallel")
+        logger.info(f"Fast chunking done — {len(raw_chunks)} chunks")
+        return raw_chunks
 
-        # Step 2 — group chunks into LLM call batches
-        batches = self._group_into_batches(raw_chunks)
-        logger.info(f"Enriching {len(batches)} batch(es) of {self.CHUNKS_PER_LLM_CALL} chunks each")
+    # ------------------------------------------------------------------ #
+    #  STEP 2 — SEMANTIC ENRICHMENT (LLM)                                  #
+    # ------------------------------------------------------------------ #
 
-        # Step 3 — parallel enrichment
+    def enrich(self, chunks: List[Document], show_progress: bool = False) -> List[Document]:
+        """
+        Enriches existing chunks with LLM-generated semantic metadata.
+        Parallel batched via Groq Llama 4 Scout.
+        Can be called independently on any list of Document chunks.
+        Modifies chunks in-place and returns them.
+        """
+        if not chunks:
+            return chunks
+
+        batches = self._group_into_batches(chunks)
+        logger.info(f"Enriching {len(batches)} batch(es) of up to {self.CHUNKS_PER_LLM_CALL} chunks each")
+
         with ThreadPoolExecutor(max_workers=self.MAX_WORKERS) as executor:
             future_to_batch = {
                 executor.submit(self._enrich_batch, batch): batch
                 for batch in batches
             }
 
-            for future in as_completed(future_to_batch):
+            iterator = as_completed(future_to_batch)
+            if show_progress:
+                from tqdm.auto import tqdm
+                iterator = tqdm(iterator, total=len(batches), desc="Enriching")
+
+            for future in iterator:
                 batch = future_to_batch[future]
                 try:
                     enriched = future.result()
@@ -129,11 +156,11 @@ Rules:
                 except Exception as e:
                     logger.warning(f"Batch enrichment failed: {e} — chunks keep base metadata only")
 
-        logger.info(f"Total enriched chunks: {len(raw_chunks)}")
-        return raw_chunks
+        logger.info(f"Enrichment done — {len(chunks)} chunks enriched")
+        return chunks
 
     # ------------------------------------------------------------------ #
-    #  INTERNAL — TEXT SPLITTING                                           #
+    #  INTERNAL — HELPERS                                                  #
     # ------------------------------------------------------------------ #
 
     def _extract_page_range(self, content: str) -> tuple:
@@ -155,36 +182,39 @@ Rules:
         ]
 
     # ------------------------------------------------------------------ #
-    #  INTERNAL — ENRICHMENT                                                #
+    #  INTERNAL — LLM ENRICHMENT                                           #
     # ------------------------------------------------------------------ #
 
     def _enrich_batch(self, batch: List[Document]) -> EnrichmentResponse:
         """
-        Sends a batch of chunks to Gemini for metadata enrichment.
+        Sends a batch of chunks to Groq for metadata enrichment.
         Returns parsed Pydantic response with metadata per chunk.
         """
         prompt = "Generate metadata for the following chunks:\n\n"
         for chunk in batch:
             idx = chunk.metadata["chunk_index"]
-            prompt += f"--- Chunk index {idx} ---\n{chunk.page_content}\n\n"
+            # Send first 500 chars per chunk — enough for metadata, saves tokens
+            preview = chunk.page_content[:500]
+            prompt += f"--- Chunk index {idx} ---\n{preview}\n\n"
 
         max_retries = 3
         for attempt in range(max_retries):
             try:
-                response = self.client.models.generate_content(
+                response = self.client.chat.completions.create(
                     model=self.LLM_MODEL,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=self.SYSTEM_PROMPT,
-                        response_mime_type="application/json",
-                        response_schema=EnrichmentResponse,
-                        max_output_tokens=self.MAX_OUTPUT_TOKENS,
-                    )
+                    messages=[
+                        {"role": "system", "content": self.SYSTEM_PROMPT},
+                        {"role": "user", "content": prompt},
+                    ],
+                    response_format={"type": "json_object"},
                 )
-                return EnrichmentResponse.model_validate_json(response.text)
+
+                raw = response.choices[0].message.content
+                raw = re.sub(r"^```json\s*|^```\s*|```$", "", raw, flags=re.MULTILINE).strip()
+                return EnrichmentResponse.model_validate_json(raw)
 
             except Exception as e:
-                if "429" in str(e) or "503" in str(e):
+                if "429" in str(e) or "503" in str(e) or "413" in str(e) or "404" in str(e):
                     wait = 15 * (attempt + 1)
                     logger.warning(f"Rate limited — retrying in {wait}s (attempt {attempt + 1}/{max_retries})")
                     time.sleep(wait)
@@ -205,7 +235,6 @@ Rules:
                 chunk.metadata["topic"] = meta.topic
                 chunk.metadata["summary"] = meta.summary
             else:
-                # LLM didn't return metadata for this chunk
                 chunk.metadata["section_title"] = ""
                 chunk.metadata["topic"] = ""
                 chunk.metadata["summary"] = ""

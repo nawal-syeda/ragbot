@@ -5,3 +5,7 @@ tiktoken
 langchain-community
 langchain-openai
 chromadb
+ipywidgets
+pymupdf4llm
+pypdf
+pdfplumber
