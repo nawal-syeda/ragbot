@@ -23,7 +23,7 @@ from dotenv import load_dotenv
 from langchain_openai import OpenAIEmbeddings
 from langchain_chroma import Chroma
 
-from smartpdfprocessor import SmartPDFProcessor
+from DataIngestionPipeline.smartpdfprocessor import SmartPDFProcessor
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)

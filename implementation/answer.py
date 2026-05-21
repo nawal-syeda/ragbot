@@ -37,7 +37,9 @@ logger = logging.getLogger(__name__)
 # CONFIG
 # ------------------------------------------------------------------ #
 
-MODEL = os.getenv("ANSWER_MODEL", "groq/openai/gpt-oss-120b")
+ANSWER_MODEL = "groq/openai/gpt-oss-120b"
+RERANK_MODEL = "groq/llama-3.1-8b-instant"
+REWRITE_MODEL = "groq/openai/gpt-oss-20b"
 
 EMBEDDING_MODEL = "text-embedding-3-small"
 COLLECTION_NAME = "research_brain"
@@ -46,8 +48,8 @@ CHROMA_TENANT = os.getenv("CHROMA_TENANT", "")
 CHROMA_DATABASE = os.getenv("CHROMA_DATABASE", "")
 CHROMA_API_KEY = os.getenv("CHROMA_API_KEY", "")
 
-RETRIEVAL_K = 20
-FINAL_K = 8
+RETRIEVAL_K = 12
+FINAL_K = 5
 
 wait = wait_exponential(multiplier=1, min=10, max=240)
 
@@ -131,11 +133,14 @@ Rules:
 - Preserve technical terms.
 - Do not answer the question.
 """
-
     response = completion(
-        model=MODEL,
-        messages=[{"role": "user", "content": prompt}],
-    )
+        messages=[
+            {
+                "role": "user",
+                "content": prompt}
+                ], model = "groq/openai/gpt-oss-20b"
+                )
+    
 
     return response.choices[0].message.content.strip()
 
@@ -144,12 +149,32 @@ Rules:
 # RETRIEVAL
 # ------------------------------------------------------------------ #
 
+
 def fetch_context_unranked(
     vector_store: Chroma,
     question: str,
     k: int = RETRIEVAL_K,
+    include_references: bool = False,
 ) -> List[RetrievedChunk]:
-    results = vector_store.similarity_search_with_score(question, k=k)
+
+    where = None
+
+    if not include_references:
+        where = {
+            "section_title": {
+                "$nin": [
+                    "References",
+                    "Preamble",
+                    "Acknowledgements",
+                    "Acknowledgments",
+                    "Appendix",
+                ]
+            }
+        }
+    results = vector_store.similarity_search_with_score(
+        question,
+        k=k,
+        filter=where,)
 
     chunks = []
 
@@ -183,6 +208,9 @@ def merge_chunks(chunks_a: List[RetrievedChunk], chunks_b: List[RetrievedChunk])
     return merged
 
 
+  
+
+
 # ------------------------------------------------------------------ #
 # RERANKING
 # ------------------------------------------------------------------ #
@@ -202,11 +230,16 @@ You are given:
 Rank chunks by relevance to the question.
 
 Rules:
-- Return all chunk ids.
+- Return all chunk ids, comma separated.
+- put a comma after every chunk id.
 - Most relevant first.
 - Prefer chunks that directly answer the question.
 - Prefer chunks with equations, tables, section titles, or figure captions if relevant.
-- Return valid JSON only.
+- Return valid JSON only in this exact format:
+{"order":[4,6,1,2,3]}
+- The order array must contain separate integers with commas.
+- Do not concatenate numbers.
+- Do not return chunk ids larger than the number of chunks provided.
 """
 
     user_prompt = f"Question:\n{question}\n\nChunks:\n\n"
@@ -231,7 +264,7 @@ Rules:
         )
 
     response = completion(
-        model=MODEL,
+        model="groq/llama-3.1-8b-instant",
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -241,7 +274,7 @@ Rules:
 
     reply = response.choices[0].message.content
     order = RankOrder.model_validate_json(reply).order
-
+    
     reranked = []
 
     for i in order:
@@ -259,17 +292,34 @@ def fetch_context(
     history = history or []
 
     rewritten = rewrite_query(question, history)
+    print(f"rewritten query: {rewritten}")
 
-    chunks_original = fetch_context_unranked(vector_store, question)
-    chunks_rewritten = fetch_context_unranked(vector_store, rewritten)
+    include_references = "reference" in query_text or "citation" in query_text
+
+
+    chunks_original = fetch_context_unranked(vector_store, question, include_references)
+    chunks_rewritten = fetch_context_unranked(vector_store, rewritten, include_references)
 
     merged = merge_chunks(chunks_original, chunks_rewritten)
-    reranked = rerank(question, merged)
+    query_text = f"{question} {rewritten}".lower()
 
+
+    print(f"merged chunks from fetch_context: {merged}")
+    reranked = rerank(question, merged)
+    
     return reranked[:FINAL_K]
 
 def fetch_context_fast(vector_store, question: str, k: int = 5):
-    return fetch_context_unranked(vector_store, question, k=k)
+    include_references = "reference" in question
+    raw_chunks = fetch_context_unranked(
+        include_references = include_references,
+        vector_store=vector_store,
+        question=question,
+        k=15,
+        
+    )
+
+    return (raw_chunks)[:k]
 
 
 # ------------------------------------------------------------------ #
@@ -309,15 +359,15 @@ def format_context(chunks: List[RetrievedChunk]) -> str:
         topic = meta.get("topic", "")
         summary = meta.get("summary", "")
         pages = f"{meta.get('page_start', '?')}-{meta.get('page_end', '?')}"
-        doc_type = meta.get("document_type", "")
-        tier = meta.get("tier", "")
-
+        # doc_type = meta.get("document_type", "")
+        # tier = meta.get("tier", "")
+        # Document type: {doc_type}
+# Tier: {tier}
         block = f"""
 [Source {i}]
 File: {source}
 Title: {title}
-Document type: {doc_type}
-Tier: {tier}
+
 Section: {section}
 Topic: {topic}
 Summary: {summary}
@@ -354,13 +404,40 @@ def answer_question(
     history: List[dict] | None = None,
     vector_store: Chroma | None = None,
     use_cloud: bool = True,
+    mode: str = "fast",
+    k: int = 3,
 ) -> Tuple[str, List[RetrievedChunk]]:
+    """
+    mode="fast"
+        - direct retrieval only
+        - lower latency
+        - ideal for voice/chat
+
+    mode="accurate"
+        - query rewrite + rerank
+        - slower but higher quality
+    """
+
     history = history or []
 
     if vector_store is None:
         vector_store = get_vector_store(use_cloud=use_cloud)
 
-    chunks = fetch_context(vector_store, question, history)
+    # Fast mode
+    if mode == "fast":
+        chunks = fetch_context_fast(
+            vector_store=vector_store,
+            question=question,
+            k=k,
+        )
+
+    # Accurate mode
+    else:
+        chunks = fetch_context(
+            vector_store=vector_store,
+            question=question,
+            history=history,
+        )
 
     messages = make_rag_messages(question, history, chunks)
 
@@ -392,7 +469,93 @@ def print_sources(chunks: List[RetrievedChunk]) -> None:
         if topic:
             print(f"   Topic: {topic}")
         print()
+@retry(wait=wait)
+def stream_answer_question(
+    question: str,
+    history: List[dict] | None = None,
+    vector_store: Chroma | None = None,
+    use_cloud: bool = True,
+    mode: str = "fast",
+    k: int = 5,
+):
+    """
+    Streams the answer token-by-token.
 
+    mode="fast"     → no rewrite/rerank, lower latency
+    mode="accurate" → rewrite + rerank, better quality but slower
+
+    Yields:
+        text tokens/chunks
+    """
+    history = history or []
+
+    if vector_store is None:
+        vector_store = get_vector_store(use_cloud=use_cloud)
+
+    if mode == "fast":
+        chunks = fetch_context_fast(vector_store, question, k=k)
+    else:
+        chunks = fetch_context(vector_store, question, history)
+
+    messages = make_rag_messages(question, history, chunks)
+
+    try:
+        response = completion(
+            model=ANSWER_MODEL,
+            messages=messages,
+        )
+    except Exception as e:
+        print("LITELLM ERROR:", repr(e))
+    raise
+
+    for event in response:
+        delta = event["choices"][0]["delta"].get("content", "")
+        if delta:
+            yield delta
+
+
+def stream_answer_with_sources(
+    question: str,
+    history: List[dict] | None = None,
+    vector_store: Chroma | None = None,
+    use_cloud: bool = True,
+    mode: str = "fast",
+    k: int = 3,
+):
+    """
+    Streams answer and also returns chunks after completion.
+
+    Useful for notebooks/FastAPI later.
+    """
+    history = history or []
+
+    if vector_store is None:
+        vector_store = get_vector_store(use_cloud=use_cloud)
+
+    if mode == "fast":
+        chunks = fetch_context_fast(vector_store, question, k=k)
+    else:
+        chunks = fetch_context(vector_store, question, history)
+
+    messages = make_rag_messages(question, history, chunks)
+
+    response = completion(
+        model=MODEL,
+        messages=messages,
+        stream=True,
+    )
+
+    full_answer = ""
+
+    for event in response:
+        delta = event["choices"][0]["delta"].get("content", "")
+        if delta:
+            full_answer += delta
+            print(delta, end="", flush=True)
+
+    print_sources(chunks)
+
+    return full_answer, chunks
 
 def quick_test(question: str, use_cloud: bool = False):
     answer, chunks = answer_question(
