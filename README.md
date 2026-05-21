@@ -1,203 +1,223 @@
-# Multimodal Research RAG Ingestion Pipeline
+# Research RAG System
 
-Production-oriented multimodal RAG ingestion system designed for AI-powered research assistants capable of processing books, research papers, and technical documents with progressive semantic enrichment.
+A modular academic RAG (Retrieval-Augmented Generation) system for research papers and books.
+
+Supports:
+- PDF ingestion
+- section-aware chunking
+- semantic enrichment
+- equation-aware retrieval
+- Chroma Cloud vector storage
+- fast + accurate retrieval modes
+- streaming responses
+- retrieval/answer evaluation
 
 ---
 
 # Features
 
-## Two-Tier Ingestion Architecture
+## Smart PDF Processing
 
-### Tier 1 — Fast Ingestion
-Lightweight text-only pipeline for immediate querying within seconds of upload.
+Two-tier ingestion pipeline.
+
+### Fast Tier
+- PyPDFLoader text extraction
+- pdfplumber table extraction
+- structure-aware chunking
+- no LLM calls
+- instant ingestion
+
+### Rich Tier
+- pymupdf4llm extraction
+- Gemini image captioning
+- semantic enrichment via Groq
+- equation-aware metadata
+- richer retrieval quality
+
+---
+
+# Architecture
+
+```text
+smartpdfprocessor/
+├── processor.py
+├── chunker.py
+├── enrichment.py
+├── cleaner.py
+├── equation_extractor.py
+├── structure_detector.py
+├── text_extractor.py
+├── table_extractor.py
+├── image_captioner.py
+├── metadata.py
+```
+
+---
+
+# Retrieval Pipeline
+
+## Fast Mode
+
+Optimized for:
+- voice agents
+- low latency
+- real-time chat
 
 Pipeline:
-```text
-PDF → PyPDFLoader → Semantic Chunking → Vector Store
-```
 
-Features:
-- Fast document availability
-- Lightweight extraction
-- Semantic chunking
-- Query-ready within seconds
-- Optimized for rapid retrieval
+```text
+query
+→ embedding retrieval
+→ answer generation
+```
 
 ---
 
-### Tier 2 — Rich Multimodal Ingestion
-Background enrichment pipeline for research-grade retrieval quality.
+## Accurate Mode
+
+Optimized for:
+- research QA
+- difficult reasoning
+- equation-heavy queries
 
 Pipeline:
-```text
-PDF
- → Markdown Extraction
- → Table Extraction
- → Image Extraction
- → Gemini Image Captioning
- → Semantic Enrichment
- → Multimodal Chunks
- → Vector Store
-```
-
-Features:
-- Technical figure understanding
-- Table-aware retrieval
-- Diagram captioning
-- Semantic image injection
-- Rich metadata generation
-- Cross-document retrieval readiness
-
----
-
-# Architecture Overview
 
 ```text
-                     ┌─────────────────────┐
-                     │      PDF Upload     │
-                     └──────────┬──────────┘
-                                │
-                ┌───────────────┴────────────────┐
-                │                                │
-                ▼                                ▼
-
-      ┌───────────────────┐          ┌─────────────────────┐
-      │  Fast Ingestion   │          │ Rich Multimodal     │
-      │                   │          │ Ingestion            │
-      └─────────┬─────────┘          └──────────┬──────────┘
-                │                               │
-                ▼                               ▼
-
-     PyPDFLoader                     pymupdf4llm + pdfplumber
-     Lightweight Parsing             Image + Table Extraction
-
-                │                               │
-                ▼                               ▼
-
-      Semantic Chunking              Gemini Image Captioning
-      Gemini Metadata                Semantic Enrichment
-
-                │                               │
-                ▼                               ▼
-
-         Fast Chunks                    Rich Multimodal Chunks
-                │                               │
-                └──────────────┬────────────────┘
-                               ▼
-
-                        Vector Database
+query
+→ query rewrite
+→ retrieval
+→ reranking
+→ answer generation
 ```
 
 ---
 
-# Core Features
+# Chunking Strategy
 
-## Hybrid Semantic Chunking
+The system uses structure-aware chunking.
 
-Combines:
-- Deterministic recursive chunking
-- LLM-powered semantic enrichment
+Depending on document structure:
+- section-based chunking
+- header-based chunking
+- recursive text splitting fallback
 
-Each chunk receives:
-- Section title
-- Topic classification
-- Semantic summary
-- Page range metadata
+Metadata stored per chunk:
 
-Example metadata:
-```json
+```python
 {
-  "section_title": "Transformer Architectures",
-  "topic": "Self-attention mechanisms",
-  "summary": "Explains how transformers use self-attention to model contextual token relationships."
+    "section_title": "...",
+    "topic": "...",
+    "summary": "...",
+    "contains_equation": True,
+    "equation_description": "...",
+    "page_start": 1,
+    "page_end": 2,
 }
 ```
 
 ---
 
-## Multimodal Document Understanding
+# Equation-Aware Retrieval
 
-Supports:
-- Technical diagrams
-- Architecture workflows
-- Charts and graphs
-- Tables
-- Screenshots
-- Figure-aware retrieval
+The system detects equation-heavy chunks and augments embeddings using semantic equation descriptions.
 
-Example enrichment:
+Example:
+
 ```text
-[DIAGRAM]
-Transformer encoder-decoder architecture showing multi-head attention layers and feed-forward blocks.
+MultiHead(Q,K,V) = Concat(head1,...,headh)WO
 ```
 
+becomes:
+
+```text
+Defines multi-head attention as concatenating outputs from
+parallel attention heads followed by a learned projection.
+```
+
+This improves retrieval for:
+- mathematical queries
+- symbolic formulas
+- technical explanations
+
 ---
 
-## Parallel Semantic Enrichment
+# Vector Database
 
 Uses:
-- ThreadPoolExecutor
-- Batched Gemini requests
-- Retry handling with exponential backoff
+- ChromaDB Cloud
+- OpenAI embeddings (`text-embedding-3-small`)
 
-Optimized for:
-- Throughput
-- Cost reduction
-- API rate limits
-- Large-scale ingestion
-
----
-
-## Adaptive Document Processing
-
-Supports multiple document strategies:
-- Books
-- Research papers
-- Reference material
-
-Future-ready for:
-- Dynamic chunking
-- Hierarchical retrieval
-- Document-aware enrichment
+Supports:
+- cloud-only deployment
+- metadata filtering
+- document deletion
+- multi-document retrieval
 
 ---
 
-# Tech Stack
+# Models
 
-## Core Technologies
+## Retrieval + Answering
+- Groq `openai/gpt-oss-120b`
+- Groq `openai/gpt-oss-20b`
+- Groq `llama-3.1-8b-instant`
 
-- Python
-- LangChain
-- Gemini API
-- Pydantic
-- FastAPI-ready architecture
-
-## Document Processing
-
-- pymupdf4llm
-- PyPDFLoader
-- pdfplumber
-
-## AI / LLM
-
+## Image Captioning
 - Gemini 2.5 Flash Lite
-- Gemini multimodal image captioning
 
-## Concurrency
+## Embeddings
+- OpenAI `text-embedding-3-small`
 
-- ThreadPoolExecutor
-- Parallel enrichment workflows
+---
+
+# Evaluation System
+
+Includes:
+- retrieval evaluation
+- answer evaluation
+- Gradio dashboard
+
+Metrics:
+- MRR
+- nDCG
+- keyword coverage
+- accuracy
+- completeness
+- relevance
+
+---
+
+# Streaming Support
+
+Supports token streaming for:
+- voice agents
+- real-time UI
+- conversational interfaces
+
+---
+
+# Current Retrieval Improvements
+
+Implemented:
+- section-aware chunking
+- metadata enrichment
+- reranking
+- equation-aware metadata
+- reference filtering
+- semantic query rewriting
+
+Planned:
+- hybrid retrieval (BM25 + vectors)
+- cross-encoder reranking
+- table-aware retrieval
+- figure-aware retrieval
+- equation-specific indexing
 
 ---
 
 # Installation
 
 ```bash
-git clone <repo-url>
-
-cd project
-
-uv venv
 uv sync
 ```
 
@@ -205,152 +225,67 @@ uv sync
 
 # Environment Variables
 
-Create `.env`:
-
 ```env
-GEMINI_API_KEY=your_api_key
+OPENAI_API_KEY=
+GROQ_API_KEY=
+GEMINI_API_KEY=
+
+CHROMA_API_KEY=
+CHROMA_TENANT=
+CHROMA_DATABASE=
 ```
 
 ---
 
-# Usage
+# Example Usage
 
-## Initialize Processor
+## Ingestion
 
 ```python
-from smart_pdf_processor import SmartPDFProcessor
-
 processor = SmartPDFProcessor(
-    gemini_api_key="YOUR_API_KEY",
-    gemini_model="gemini-2.5-flash-lite",
-    max_workers=1,
-    document_type="book"
+    gemini_api_key=GEMINI_API_KEY,
+    groq_api_key=GROQ_API_KEY,
 )
+
+chunks = processor.process_pdf_rich("attention.pdf")
 ```
 
 ---
 
-# Fast Ingestion
+## Answering
 
 ```python
-chunks = processor.process_pdf_fast(
-    "documents/ai_book.pdf"
+answer, chunks = answer_question(
+    question="What architecture did the paper introduce?",
+    mode="accurate",
+    use_cloud=True,
 )
 ```
 
-Use when:
-- Immediate querying is needed
-- Large books
-- Rapid indexing
-
 ---
 
-# Rich Multimodal Ingestion
+## Streaming
 
 ```python
-chunks = processor.process_pdf_rich(
-    "documents/ai_book.pdf"
-)
-```
-
-Use when:
-- Technical figures matter
-- Research retrieval quality matters
-- Background enrichment pipeline
-
----
-
-# Inspect Extraction
-
-```python
-inspection = processor.inspect_extraction(
-    "documents/paper.pdf"
-)
-```
-
-Returns:
-- text previews
-- extracted tables
-- image captions
-- page-level inspection data
-
----
-
-# Example Chunk Metadata
-
-```json
-{
-  "document_type": "research_paper",
-  "section_title": "Transformer Attention",
-  "topic": "Self-attention scaling",
-  "summary": "Explains scaled dot-product attention and multi-head attention.",
-  "page_start": 12,
-  "page_end": 14
-}
+for token in stream_answer_question(
+    question="Explain multi-head attention",
+    mode="fast",
+):
+    print(token, end="")
 ```
 
 ---
 
-# Design Goals
+# Current Status
 
-This project is designed for:
-- AI-powered research assistants
-- Cross-paper semantic reasoning
-- Cross-book retrieval
-- Multimodal RAG systems
-- Research memory systems
-- Figure-grounded retrieval
-- Semantic academic search
+The system is currently optimized for:
+- academic PDFs
+- research papers
+- technical books
+- equation-heavy documents
 
----
-
-# Planned Improvements
-
-- Stable document/chunk IDs
-- Persistent image storage
-- Async task queues
-- Hybrid retrieval (vector + BM25)
-- Citation-aware retrieval
-- Knowledge graph integration
-- Cross-document semantic linking
-- Local VLM fallback pipelines
-- Reranking systems
-
----
-
-# Why This Project Is Different
-
-Most RAG pipelines:
-- chunk plain text
-- ignore figures
-- ignore tables
-- lack semantic metadata
-
-This system:
-- semantically enriches chunks
-- understands technical figures
-- injects multimodal context into retrieval
-- progressively upgrades document quality
-- supports research-grade retrieval workflows
-
----
-
-# Future Direction
-
-This architecture is evolving toward:
-- multimodal research memory systems
-- agentic research assistants
-- semantic knowledge graphs
-- citation-aware AI systems
-- cross-document reasoning engines
-
----
-
-# Example Use Cases
-
-- AI/ML textbook retrieval
-- Research paper comparison
-- Technical diagram search
-- Semantic literature review systems
-- Academic assistant pipelines
-- Knowledge-grounded AI agents
+Focus areas:
+- retrieval quality
+- low-latency voice RAG
+- modular ingestion architecture
+- semantic chunk enrichment
