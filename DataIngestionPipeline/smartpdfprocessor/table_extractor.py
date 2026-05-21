@@ -4,7 +4,57 @@ import re
 
 logger = logging.getLogger(__name__)
 
+def looks_like_broken_table(content: str) -> bool:
+    corruption_patterns = [
+        r"\|\s*ehT\s*\|",
+        r"\|\s*waL\s*\|",
+        r">\s*SOE<",
+        r">\s*pad<",
+    ]
 
+    if any(re.search(pattern, content) for pattern in corruption_patterns):
+        return True
+
+    lines = content.splitlines()
+    table_lines = [line for line in lines if line.strip().startswith("|")]
+
+    if len(table_lines) < 5:
+        return False
+
+    tiny_cells = 0
+    total_cells = 0
+    empty_cells = 0
+    weird_cells = 0
+
+    max_columns = 0
+
+    for line in table_lines:
+        cells = [cell.strip() for cell in line.split("|")[1:-1]]
+        total_cells += len(cells)
+        max_columns = max(max_columns, len(cells))
+
+        for cell in cells:
+            if not cell:
+                empty_cells += 1
+            elif len(cell) <= 3:
+                tiny_cells += 1
+            if re.fullmatch(r"[A-Za-z]{1,4}", cell):
+                weird_cells += 1
+
+    if total_cells == 0:
+        return False
+
+    tiny_ratio = tiny_cells / total_cells
+    empty_ratio = empty_cells / total_cells
+    weird_ratio = weird_cells / total_cells
+
+    return (
+        tiny_ratio > 0.60
+        or empty_ratio > 0.75
+        or weird_ratio > 0.75
+        or max_columns > 20
+    )
+    
 class TableExtractor:
     """
     Extracts tables from PDFs using pdfplumber and converts
@@ -36,7 +86,7 @@ class TableExtractor:
                         if not md:
                             continue
 
-                        if self._looks_like_broken_table(md):
+                        if looks_like_broken_table(md):
                             continue
 
                         md_tables.append(md)
@@ -53,6 +103,30 @@ class TableExtractor:
             logger.warning(f"Table extraction failed for {pdf_path}: {e}")
 
         return tables_by_page
+    
+    def _looks_like_appendix(self, page, md_tables: list[str]) -> bool:
+        try:
+            text = (page.extract_text() or "").lower()
+        except Exception:
+            return False
+
+        appendix_signals = [
+            "appendix",
+            "supplementary",
+            "references",
+            "bibliography",
+            "acknowledgements",
+            "acknowledgments",
+            "additional results",
+        ]
+
+        if any(signal in text for signal in appendix_signals):
+            return True
+
+        if len(md_tables) >= 4:
+            return True
+
+        return False
 
     def _to_markdown(self, table: list) -> str:
         if not table or len(table) < 2:
@@ -96,59 +170,5 @@ class TableExtractor:
         text = text.replace("|", " ")
         return text.strip()
 
-    def _looks_like_broken_table(self, table_markdown: str) -> bool:
-        lines = table_markdown.splitlines()
-        table_lines = [line for line in lines if line.strip().startswith("|")]
 
-        if len(table_lines) < 5:
-            return False
 
-        tiny_cells = 0
-        total_cells = 0
-        empty_cells = 0
-
-        for line in table_lines:
-            cells = [cell.strip() for cell in line.split("|")[1:-1]]
-            total_cells += len(cells)
-            tiny_cells += sum(1 for cell in cells if 0 < len(cell) <= 3)
-            empty_cells += sum(1 for cell in cells if not cell)
-
-        if total_cells == 0:
-            return False
-
-        tiny_ratio = tiny_cells / total_cells
-        empty_ratio = empty_cells / total_cells
-
-        too_many_columns = max(
-            len(line.split("|")[1:-1])
-            for line in table_lines
-        ) > 20
-
-        return (
-            tiny_ratio > 0.60
-            or empty_ratio > 0.75
-            or too_many_columns
-        )
-
-    def _looks_like_appendix(self, page, md_tables: list[str]) -> bool:
-        try:
-            text = (page.extract_text() or "").lower()
-        except Exception:
-            return False
-
-        appendix_signals = [
-            "appendix",
-            "supplementary",
-            "references",
-            "bibliography",
-            "attention visualizations",
-            "additional results",
-        ]
-
-        if any(signal in text for signal in appendix_signals):
-            return True
-
-        if len(md_tables) >= 4:
-            return True
-
-        return False

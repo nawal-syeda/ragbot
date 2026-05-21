@@ -6,6 +6,7 @@ from .chunker import Chunker
 from.structure_detector import StructureDetector
 
 
+
 __all__ = [
     "SmartPDFProcessor",
     "TextExtractor",

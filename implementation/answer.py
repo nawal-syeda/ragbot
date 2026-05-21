@@ -16,7 +16,7 @@ import os
 import logging
 from pathlib import Path
 from typing import List, Tuple
-
+import time
 import chromadb
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
@@ -262,7 +262,7 @@ Rules:
             f"Pages: {pages}\n"
             f"Text:\n{chunk.page_content[:1200]}\n\n"
         )
-
+    time.sleep(3)
     response = completion(
         model="groq/llama-3.1-8b-instant",
         messages=[
@@ -294,14 +294,14 @@ def fetch_context(
     rewritten = rewrite_query(question, history)
     print(f"rewritten query: {rewritten}")
 
+    query_text = f"{question} {rewritten}".lower()
     include_references = "reference" in query_text or "citation" in query_text
 
-
-    chunks_original = fetch_context_unranked(vector_store, question, include_references)
-    chunks_rewritten = fetch_context_unranked(vector_store, rewritten, include_references)
+    chunks_original = fetch_context_unranked(vector_store, question, include_references = include_references)
+    chunks_rewritten = fetch_context_unranked(vector_store, rewritten, include_references = include_references)
 
     merged = merge_chunks(chunks_original, chunks_rewritten)
-    query_text = f"{question} {rewritten}".lower()
+    
 
 
     print(f"merged chunks from fetch_context: {merged}")
@@ -442,7 +442,7 @@ def answer_question(
     messages = make_rag_messages(question, history, chunks)
 
     response = completion(
-        model=MODEL,
+        model=ANSWER_MODEL,
         messages=messages,
     )
 
@@ -506,7 +506,7 @@ def stream_answer_question(
         )
     except Exception as e:
         print("LITELLM ERROR:", repr(e))
-    raise
+        raise
 
     for event in response:
         delta = event["choices"][0]["delta"].get("content", "")
@@ -540,7 +540,7 @@ def stream_answer_with_sources(
     messages = make_rag_messages(question, history, chunks)
 
     response = completion(
-        model=MODEL,
+        model=ANSWER_MODEL,
         messages=messages,
         stream=True,
     )

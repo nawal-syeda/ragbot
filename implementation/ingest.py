@@ -24,6 +24,10 @@ from langchain_openai import OpenAIEmbeddings
 from langchain_chroma import Chroma
 
 from DataIngestionPipeline.smartpdfprocessor import SmartPDFProcessor
+from DataIngestionPipeline.smartpdfprocessor.enrichment import enrich as enrich_chunks
+from DataIngestionPipeline.smartpdfprocessor.equation_extractor import EquationExtractor
+
+_equation_extractor = EquationExtractor()
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
@@ -150,7 +154,7 @@ def ingest_pdf(
         logger.info("Enriching with semantic metadata...")
         enrich_start = time.time()
         try:
-            chunks = processor.chunker.enrich(chunks, show_progress=True)
+            chunks = enrich_chunks(chunks, processor.groq_client, show_progress=True)
             logger.info(f"Enrichment done in {time.time() - enrich_start:.1f}s")
         except Exception as e:
             logger.error(f"Enrichment failed: {e}")
@@ -159,8 +163,14 @@ def ingest_pdf(
                 "User can retry enrichment later."
             )
             return 0
-
-    # Step 3 — Deduplicate (delete existing chunks for same document)
+    # Step 3 — Augment equation chunks for better embedding retrieval
+    for chunk in chunks:
+        if chunk.metadata.get("contains_equation"):
+            chunk.page_content = _equation_extractor.augment_for_embedding(
+                chunk.page_content,
+                section_title=chunk.metadata.get("section_title", ""),
+            )
+    # Step 4 — Deduplicate (delete existing chunks for same document)
     document_id = chunks[0].metadata.get("document_id", "")
     if document_id:
         try:
@@ -171,7 +181,7 @@ def ingest_pdf(
         except Exception as e:
             logger.warning(f"Dedup check failed: {e} — proceeding with insert")
 
-    # Step 4 — Embed and store
+    # Step 5 — Embed and store
     embed_start = time.time()
     vector_store.add_documents(chunks)
     logger.info(f"Embedded and stored {len(chunks)} chunks in {time.time() - embed_start:.1f}s")

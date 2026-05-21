@@ -4,7 +4,8 @@ from typing import List
 from google import genai
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_core.documents import Document
-
+from groq import Groq
+from .enrichment import enrich
 from .text_extractor import TextExtractor
 from .table_extractor import TableExtractor
 from .image_captioner import ImageCaptioner
@@ -52,7 +53,8 @@ class SmartPDFProcessor:
         self.text_extractor  = TextExtractor()
         self.table_extractor = TableExtractor()
         self.image_captioner = ImageCaptioner(gemini_client, gemini_model, max_workers)
-        self.chunker         = Chunker(groq_api_key=groq_api_key)
+        self.chunker = Chunker()
+        self.groq_client = Groq(api_key=groq_api_key) if groq_api_key else None
 
     # ------------------------------------------------------------------ #
     #  TIER 1 — FAST (no LLM)                                             #
@@ -111,34 +113,16 @@ class SmartPDFProcessor:
     # ------------------------------------------------------------------ #
 
     def process_pdf_rich(self, pdf_path: str) -> List[Document]:
-        """
-        Tier 2 — full pipeline.
-        1. pymupdf4llm extracts clean markdown + images
-        2. pdfplumber extracts tables (better quality than pymupdf4llm)
-        3. Gemini captions images
-        4. Tables + captions injected into text
-        5. Structure-aware chunking
-        6. Groq semantic metadata enrichment
-
-        Caller should delete tier='fast' chunks for this source
-        from the vector DB before inserting these.
-        """
         pdf_path = str(pdf_path)
         logger.info(f"Rich ingestion: {pdf_path}")
 
         try:
             with tempfile.TemporaryDirectory() as img_dir:
-                # Step 1 — clean markdown text + images
                 md_pages = self.text_extractor.extract(pdf_path, img_dir)
-
-                # Step 2 — tables via pdfplumber (better than pymupdf4llm)
                 tables_by_page = self.table_extractor.extract(pdf_path)
-
-                # Step 3 — image captions via Gemini
                 images_by_page = self.image_captioner.collect(img_dir)
                 captions_by_page = self.image_captioner.caption(images_by_page)
 
-            # Step 4 — build full enriched text
             full_text = self._build_full_text(
                 md_pages, tables_by_page, captions_by_page
             )
@@ -147,34 +131,35 @@ class SmartPDFProcessor:
                 logger.warning(f"Extracted text too short for {pdf_path}")
                 return []
 
-            first_page_meta = md_pages[0].get("metadata", {}) if md_pages else {}
+            # PDF metadata directly from the file
+            import pymupdf
+            pdf_meta = pymupdf.open(pdf_path).metadata or {}
+
             metadata = build_metadata(
                 pdf_path=pdf_path,
                 tier="rich",
-                author=first_page_meta.get("author", ""),
-                title=first_page_meta.get("title", ""),
+                author=pdf_meta.get("author", ""),
+                title=pdf_meta.get("title", ""),
                 document_type=self.document_type,
             )
 
-            # Step 5 — structure-aware chunking
             chunks = self.chunker.chunk_fast(
                 text=full_text,
                 metadata=metadata,
             )
 
-            # Auto-detect document_type
             self._auto_detect_type(chunks, full_text)
 
-            # Step 6 — semantic enrichment (LLM, optional)
-            chunks = self.chunker.enrich(chunks)
+            # Enrichment (optional)
+            if self.groq_client:
+                chunks = enrich(chunks, self.groq_client)
 
             logger.info(f"Rich done — {len(chunks)} chunks from {pdf_path}")
             return chunks
 
         except Exception as e:
-            logger.error(f"Rich ingestion failed for {pdf_path}: {e}")
-            return []
-
+            logger.exception(f"Rich ingestion failed for {pdf_path}")
+            raise
     # ------------------------------------------------------------------ #
     #  INSPECTION                                                           #
     # ------------------------------------------------------------------ #
