@@ -18,6 +18,14 @@ def looks_like_broken_table(content: str) -> bool:
     lines = content.splitlines()
     table_lines = [line for line in lines if line.strip().startswith("|")]
 
+    if not table_lines:
+        return False
+
+    # Pipe-separated lines without markdown header separator = raw dump
+    has_separator = any("---" in line for line in table_lines)
+    if not has_separator and len(table_lines) >= 2:
+        return True
+
     if len(table_lines) < 5:
         return False
 
@@ -25,7 +33,6 @@ def looks_like_broken_table(content: str) -> bool:
     total_cells = 0
     empty_cells = 0
     weird_cells = 0
-
     max_columns = 0
 
     for line in table_lines:

@@ -30,8 +30,9 @@ Rules — follow strictly:
 - Simple images (photos, decorative, non-data visuals): one line caption only, complexity = "simple", key_data = null
 - Complex images (diagrams, charts, graphs, technical drawings, data tables as images):
     - complexity = "complex"
-    - caption: up to 4 sentences MAX — what the image communicates, not how it looks
+    - caption: min 2 sentences and up to 4 sentences MAX — what the image communicates, not how it looks
     - key_data: extracted numbers, trends, axis labels, or key findings (charts/diagrams only)
+- Never less than 2 sentences
 - Never exceed 4 sentences for any caption under any circumstance
 - Return only a valid JSON array — no markdown fences, no preamble, no explanation"""
 

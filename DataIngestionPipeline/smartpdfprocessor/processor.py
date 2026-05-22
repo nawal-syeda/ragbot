@@ -11,6 +11,7 @@ from .table_extractor import TableExtractor
 from .image_captioner import ImageCaptioner
 from .chunker import Chunker
 from .metadata import build_metadata, build_fast_metadata
+import pymupdf
 
 logger = logging.getLogger(__name__)
 
@@ -85,11 +86,12 @@ class SmartPDFProcessor:
             full_text = self._inject_tables(full_text, tables_by_page)
 
             # Step 4 — build metadata
-            metadata = build_fast_metadata(
+            metadata = build_metadata(
                 pdf_path=pdf_path,
                 document_type=self.document_type,
                 author=first_page_meta.get("author", ""),
                 title=first_page_meta.get("title", ""),
+                tier = "fast"
             )
 
             # Step 5 — structure-aware chunking
@@ -131,8 +133,7 @@ class SmartPDFProcessor:
                 logger.warning(f"Extracted text too short for {pdf_path}")
                 return []
 
-            # PDF metadata directly from the file
-            import pymupdf
+           
             pdf_meta = pymupdf.open(pdf_path).metadata or {}
 
             metadata = build_metadata(

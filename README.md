@@ -1,235 +1,101 @@
-# Research RAG System
+# Research RAG
 
-A modular academic RAG (Retrieval-Augmented Generation) system for research papers and books.
-
-Supports:
-- PDF ingestion
-- section-aware chunking
-- semantic enrichment
-- equation-aware retrieval
-- Chroma Cloud vector storage
-- fast + accurate retrieval modes
-- streaming responses
-- retrieval/answer evaluation
+A modular RAG system for research papers with hybrid retrieval, equation-aware chunking, and dual ingestion tiers.
 
 ---
 
-# Features
+## Architecture
 
-## Smart PDF Processing
+```
+PDF → Smart Processor → Chunker → Enrichment → ChromaDB
+                                               ↓
+Query → Rewrite (accurate) → Hybrid Retrieval → RRF Merge → Rerank → Answer
+```
 
-Two-tier ingestion pipeline.
+---
+
+## Retrieval
+
+### Hybrid Search
+Combines dense vector search with BM25 keyword search, merged using **Reciprocal Rank Fusion (RRF)**. Chunks found by both systems rank highest — ensures exact matches (model names, BLEU scores, equations, figure references) aren't buried by semantic noise.
+
+```
+vector search (semantic)  ─┐
+                            ├→ RRF merge → top-k chunks → answer
+BM25 search (keyword)     ─┘
+```
+
+### Fast Mode
+Direct hybrid retrieval → answer. Optimized for voice and real-time chat.
+
+### Accurate Mode
+Query rewrite → hybrid retrieval → Gemini reranker → answer. Handles ambiguous queries, figure references, and equation-heavy questions.
+
+---
+
+## Ingestion
 
 ### Fast Tier
-- PyPDFLoader text extraction
-- pdfplumber table extraction
-- structure-aware chunking
-- no LLM calls
-- instant ingestion
+PyPDFLoader + pdfplumber tables. No LLM calls. Instant.
 
 ### Rich Tier
-- pymupdf4llm extraction
-- Gemini image captioning
-- semantic enrichment via Groq
-- equation-aware metadata
-- richer retrieval quality
+pymupdf4llm + Gemini image captioning + Groq semantic enrichment with equation rewriting. Each chunk gets topic, summary, and clean equation descriptions for better embedding quality.
 
 ---
 
-# Architecture
+## Chunking
 
-```text
-smartpdfprocessor/
-├── processor.py
-├── chunker.py
-├── enrichment.py
-├── cleaner.py
-├── equation_extractor.py
-├── structure_detector.py
-├── text_extractor.py
-├── table_extractor.py
-├── image_captioner.py
-├── metadata.py
-```
-
----
-
-# Retrieval Pipeline
-
-## Fast Mode
-
-Optimized for:
-- voice agents
-- low latency
-- real-time chat
-
-Pipeline:
-
-```text
-query
-→ embedding retrieval
-→ answer generation
-```
-
----
-
-## Accurate Mode
-
-Optimized for:
-- research QA
-- difficult reasoning
-- equation-heavy queries
-
-Pipeline:
-
-```text
-query
-→ query rewrite
-→ retrieval
-→ reranking
-→ answer generation
-```
-
----
-
-# Chunking Strategy
-
-The system uses structure-aware chunking.
-
-Depending on document structure:
-- section-based chunking
-- header-based chunking
-- recursive text splitting fallback
-
-Metadata stored per chunk:
+Structure-aware: sections → headers → recursive fallback. Each chunk stores:
 
 ```python
 {
-    "section_title": "...",
-    "topic": "...",
-    "summary": "...",
-    "contains_equation": True,
-    "equation_description": "...",
-    "page_start": 1,
-    "page_end": 2,
+    "section_title", "topic", "summary",
+    "contains_equation", "equation_description",
+    "page_start", "page_end"
 }
 ```
 
----
-
-# Equation-Aware Retrieval
-
-The system detects equation-heavy chunks and augments embeddings using semantic equation descriptions.
-
-Example:
-
-```text
-MultiHead(Q,K,V) = Concat(head1,...,headh)WO
-```
-
-becomes:
-
-```text
-Defines multi-head attention as concatenating outputs from
-parallel attention heads followed by a learned projection.
-```
-
-This improves retrieval for:
-- mathematical queries
-- symbolic formulas
-- technical explanations
+Garbled PDF equations like `_Wi[Q] ∈_ R d[model] ×][d][k` are rewritten to `W_i^Q ∈ R^{d_model × d_k}` during enrichment before embedding.
 
 ---
 
-# Vector Database
+## Evaluation
 
-Uses:
-- ChromaDB Cloud
-- OpenAI embeddings (`text-embedding-3-small`)
+Retrieval metrics on "Attention Is All You Need" (70 questions, 7 categories):
 
-Supports:
-- cloud-only deployment
-- metadata filtering
-- document deletion
-- multi-document retrieval
+| Mode | MRR | nDCG | Coverage |
+|------|-----|------|----------|
+| Fast | 0.74 | 0.75 | 87.6% |
+| Accurate | 0.83 | 0.84 | 91.4% |
 
----
-
-# Models
-
-## Retrieval + Answering
-- Groq `openai/gpt-oss-120b`
-- Groq `openai/gpt-oss-20b`
-- Groq `llama-3.1-8b-instant`
-
-## Image Captioning
-- Gemini 2.5 Flash Lite
-
-## Embeddings
-- OpenAI `text-embedding-3-small`
+Categories: direct fact, concept, equation, table lookup, reasoning, comparison, multimodal.
 
 ---
 
-# Evaluation System
+## Stack
 
-Includes:
-- retrieval evaluation
-- answer evaluation
-- Gradio dashboard
-
-Metrics:
-- MRR
-- nDCG
-- keyword coverage
-- accuracy
-- completeness
-- relevance
+| Component | Model/Library |
+|-----------|--------------|
+| Embeddings | OpenAI `text-embedding-3-small` |
+| Answering | Groq `gpt-oss-120b` |
+| Reranking | Gemini 2.5 Flash Lite |
+| Enrichment | Groq `llama-3.1-8b-instant` |
+| Image captioning | Gemini 2.5 Flash Lite |
+| Vector store | ChromaDB Cloud |
+| Keyword search | BM25 (`rank-bm25`) |
 
 ---
 
-# Streaming Support
-
-Supports token streaming for:
-- voice agents
-- real-time UI
-- conversational interfaces
-
----
-
-# Current Retrieval Improvements
-
-Implemented:
-- section-aware chunking
-- metadata enrichment
-- reranking
-- equation-aware metadata
-- reference filtering
-- semantic query rewriting
-
-Planned:
-- hybrid retrieval (BM25 + vectors)
-- cross-encoder reranking
-- table-aware retrieval
-- figure-aware retrieval
-- equation-specific indexing
-
----
-
-# Installation
+## Setup
 
 ```bash
 uv sync
 ```
 
----
-
-# Environment Variables
-
 ```env
 OPENAI_API_KEY=
 GROQ_API_KEY=
 GEMINI_API_KEY=
-
 CHROMA_API_KEY=
 CHROMA_TENANT=
 CHROMA_DATABASE=
@@ -237,55 +103,34 @@ CHROMA_DATABASE=
 
 ---
 
-# Example Usage
-
-## Ingestion
+## Usage
 
 ```python
-processor = SmartPDFProcessor(
-    gemini_api_key=GEMINI_API_KEY,
-    groq_api_key=GROQ_API_KEY,
-)
+# Ingest
+processor = SmartPDFProcessor(gemini_api_key=..., groq_api_key=...)
+chunks = processor.process_pdf_rich("paper.pdf")
 
-chunks = processor.process_pdf_rich("attention.pdf")
-```
-
----
-
-## Answering
-
-```python
+# Query
 answer, chunks = answer_question(
-    question="What architecture did the paper introduce?",
+    question="What is scaled dot-product attention?",
     mode="accurate",
-    use_cloud=True,
+    bm25_index=bm25_index,
 )
-```
 
----
-
-## Streaming
-
-```python
-for token in stream_answer_question(
+# Stream
+generator, chunks = stream_answer_with_sources(
     question="Explain multi-head attention",
     mode="fast",
-):
-    print(token, end="")
+    bm25_index=bm25_index,
+)
 ```
 
 ---
 
-# Current Status
+## Gradio UI
 
-The system is currently optimized for:
-- academic PDFs
-- research papers
-- technical books
-- equation-heavy documents
+Upload PDFs and ask questions with a two-panel chat interface showing retrieved sources, section metadata, and relevance scores.
 
-Focus areas:
-- retrieval quality
-- low-latency voice RAG
-- modular ingestion architecture
-- semantic chunk enrichment
+```bash
+uv run chat_app.py
+```

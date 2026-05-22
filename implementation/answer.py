@@ -16,7 +16,7 @@ import os
 import logging
 from pathlib import Path
 from typing import List, Tuple
-import time
+
 import chromadb
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
@@ -25,6 +25,9 @@ from litellm import completion
 from openai import OpenAI
 from langchain_chroma import Chroma
 from langchain_openai import OpenAIEmbeddings
+from rank_bm25 import BM25Okapi
+import re
+
 
 
 load_dotenv(override=True)
@@ -36,9 +39,9 @@ logger = logging.getLogger(__name__)
 # ------------------------------------------------------------------ #
 # CONFIG
 # ------------------------------------------------------------------ #
-
-ANSWER_MODEL = "groq/openai/gpt-oss-120b"
-RERANK_MODEL = "groq/llama-3.1-8b-instant"
+#"groq/openai/gpt-oss-120b"
+ANSWER_MODEL = "gemini/gemini-2.5-flash-lite"
+RERANK_MODEL = "gemini/gemini-2.5-flash-lite"
 REWRITE_MODEL = "groq/openai/gpt-oss-20b"
 
 EMBEDDING_MODEL = "text-embedding-3-small"
@@ -48,12 +51,11 @@ CHROMA_TENANT = os.getenv("CHROMA_TENANT", "")
 CHROMA_DATABASE = os.getenv("CHROMA_DATABASE", "")
 CHROMA_API_KEY = os.getenv("CHROMA_API_KEY", "")
 
-RETRIEVAL_K = 12
+RETRIEVAL_K = 8
 FINAL_K = 5
 
 wait = wait_exponential(multiplier=1, min=10, max=240)
 
-openai = OpenAI()
 
 
 # ------------------------------------------------------------------ #
@@ -158,7 +160,6 @@ def fetch_context_unranked(
 ) -> List[RetrievedChunk]:
 
     where = None
-
     if not include_references:
         where = {
             "section_title": {
@@ -186,26 +187,39 @@ def fetch_context_unranked(
                 score=score,
             )
         )
-
     return chunks
 
 
-def merge_chunks(chunks_a: List[RetrievedChunk], chunks_b: List[RetrievedChunk]) -> List[RetrievedChunk]:
-    merged = []
-    seen = set()
+def merge_chunks(
+    chunks_a: List[RetrievedChunk],
+    chunks_b: List[RetrievedChunk],
+    k: int = 60,
+) -> List[RetrievedChunk]:
+    """Reciprocal Rank Fusion merge."""
+    scores = {}
+    chunk_map = {}
 
-    for chunk in chunks_a + chunks_b:
+    for rank, chunk in enumerate(chunks_a):
         key = (
             chunk.metadata.get("document_id", ""),
             chunk.metadata.get("chunk_index", ""),
-            chunk.page_content[:100],
         )
+        scores[key] = scores.get(key, 0) + 1.0 / (k + rank + 1)
+        chunk_map[key] = chunk
 
-        if key not in seen:
-            seen.add(key)
-            merged.append(chunk)
+    for rank, chunk in enumerate(chunks_b):
+        key = (
+            chunk.metadata.get("document_id", ""),
+            chunk.metadata.get("chunk_index", ""),
+        )
+        scores[key] = scores.get(key, 0) + 1.0 / (k + rank + 1)
+        if key not in chunk_map:
+            chunk_map[key] = chunk
 
-    return merged
+    # Sort by fused score descending
+    ranked_keys = sorted(scores.keys(), key=lambda k: scores[k], reverse=True)
+
+    return [chunk_map[key] for key in ranked_keys]
 
 
   
@@ -262,14 +276,14 @@ Rules:
             f"Pages: {pages}\n"
             f"Text:\n{chunk.page_content[:1200]}\n\n"
         )
-    time.sleep(3)
+
     response = completion(
-        model="groq/llama-3.1-8b-instant",
+        model="gemini/gemini-2.5-flash-lite",
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        response_format=RankOrder,
+        response_format={"type": "json_object"},
     )
 
     reply = response.choices[0].message.content
@@ -283,16 +297,69 @@ Rules:
 
     return reranked
 
+# Build BM25 index from chunks (call once after loading vector store)
+def build_bm25_index(vector_store):
+    results = vector_store.get(include=["documents", "metadatas"])
+    
+    documents = results["documents"]
+    metadatas = results["metadatas"]
+    ids = results["ids"]
+    
+    # Combine content + metadata for BM25 indexing
+    enriched_docs = []
+    for doc, meta in zip(documents, metadatas):
+        extra = " ".join([
+            meta.get("section_title", ""),
+            meta.get("topic", ""),
+            meta.get("equation_description", ""),
+        ])
+        enriched_docs.append(f"{doc} {extra}")
+    
+    tokenized = [
+        re.findall(r"\w+", doc.lower())
+        for doc in enriched_docs
+    ]
+    
+    bm25 = BM25Okapi(tokenized)
+    
+    # Return original documents for retrieval, not enriched
+    return bm25, documents, metadatas, ids
+
+
+def bm25_search(
+    bm25, documents, metadatas, ids,
+    question: str, k: int = 10,
+) -> List[RetrievedChunk]:
+    """Keyword search using BM25."""
+    tokenized_query = re.findall(r"\w+", question.lower())
+    scores = bm25.get_scores(tokenized_query)
+    
+    top_indices = sorted(
+        range(len(scores)), 
+        key=lambda i: scores[i], 
+        reverse=True,
+    )[:k]
+    
+    chunks = []
+    for i in top_indices:
+        if scores[i] > 0:
+            chunks.append(RetrievedChunk(
+                page_content=documents[i],
+                metadata=metadatas[i],
+                score=float(scores[i]),
+            ))
+    
+    return chunks
 
 def fetch_context(
     vector_store: Chroma,
     question: str,
     history: List[dict] | None = None,
+    bm25_index=None,
 ) -> List[RetrievedChunk]:
     history = history or []
 
     rewritten = rewrite_query(question, history)
-    print(f"rewritten query: {rewritten}")
 
     query_text = f"{question} {rewritten}".lower()
     include_references = "reference" in query_text or "citation" in query_text
@@ -300,26 +367,41 @@ def fetch_context(
     chunks_original = fetch_context_unranked(vector_store, question, include_references = include_references)
     chunks_rewritten = fetch_context_unranked(vector_store, rewritten, include_references = include_references)
 
+    # BM25 on both original and rewritten
+    bm25_chunks = []
+    if bm25_index:
+        bm25, documents, metadatas, ids = bm25_index
+        bm25_chunks = bm25_search(bm25, documents, metadatas, ids, question, k=10)
+
     merged = merge_chunks(chunks_original, chunks_rewritten)
-    
+    merged = merge_chunks(merged, bm25_chunks)
 
-
-    print(f"merged chunks from fetch_context: {merged}")
     reranked = rerank(question, merged)
-    
+
     return reranked[:FINAL_K]
 
-def fetch_context_fast(vector_store, question: str, k: int = 5):
-    include_references = "reference" in question
-    raw_chunks = fetch_context_unranked(
-        include_references = include_references,
+
+
+
+
+def fetch_context_fast(vector_store, question: str, k: int = 5, bm25_index=None):
+    """Hybrid retrieval: vector + BM25, merged and deduplicated."""
+    include_references = "reference" in question.lower()
+    # Vector search
+    vector_chunks = fetch_context_unranked(
         vector_store=vector_store,
         question=question,
-        k=15,
-        
+        k=10,
+        include_references=include_references,
+     
     )
-
-    return (raw_chunks)[:k]
+    
+    bm25_chunks = []
+    if bm25_index:
+        bm25, documents, metadatas, ids = bm25_index
+        bm25_chunks = bm25_search(bm25, documents, metadatas, ids, question, k=10)
+    
+    return merge_chunks(vector_chunks, bm25_chunks)[:k]
 
 
 # ------------------------------------------------------------------ #
@@ -332,8 +414,10 @@ You are a careful research assistant.
 You answer questions using retrieved context from academic papers, books, tables, equations, and figure captions.
 
 Rules:
-- Use only the provided context.
-- If the context does not contain the answer, say you don't know from the provided documents.
+- Answer ONLY from the provided context.
+- If the retrieved context partially answers the question, provide the partial answer instead of saying you don't know.
+- If a figure or table is mentioned in the retrieved context, use the caption and surrounding explanatory text to answer even if the full visual content is unavailable.
+- Only say "I don't know" if the retrieved context contains no relevant information at all.
 - Be accurate and concise.
 - For technical questions, explain clearly.
 - For equations, preserve mathematical meaning.
@@ -359,10 +443,6 @@ def format_context(chunks: List[RetrievedChunk]) -> str:
         topic = meta.get("topic", "")
         summary = meta.get("summary", "")
         pages = f"{meta.get('page_start', '?')}-{meta.get('page_end', '?')}"
-        # doc_type = meta.get("document_type", "")
-        # tier = meta.get("tier", "")
-        # Document type: {doc_type}
-# Tier: {tier}
         block = f"""
 [Source {i}]
 File: {source}
@@ -405,7 +485,9 @@ def answer_question(
     vector_store: Chroma | None = None,
     use_cloud: bool = True,
     mode: str = "fast",
-    k: int = 3,
+    k: int = 5,
+    bm25_index=None,
+
 ) -> Tuple[str, List[RetrievedChunk]]:
     """
     mode="fast"
@@ -417,7 +499,6 @@ def answer_question(
         - query rewrite + rerank
         - slower but higher quality
     """
-
     history = history or []
 
     if vector_store is None:
@@ -429,6 +510,8 @@ def answer_question(
             vector_store=vector_store,
             question=question,
             k=k,
+            bm25_index=bm25_index,
+         
         )
 
     # Accurate mode
@@ -437,8 +520,9 @@ def answer_question(
             vector_store=vector_store,
             question=question,
             history=history,
+            bm25_index=bm25_index,
+          
         )
-
     messages = make_rag_messages(question, history, chunks)
 
     response = completion(
@@ -451,67 +535,8 @@ def answer_question(
     return answer, chunks
 
 
-# ------------------------------------------------------------------ #
-# QUICK TEST
-# ------------------------------------------------------------------ #
 
-def print_sources(chunks: List[RetrievedChunk]) -> None:
-    print("\nSources:\n")
 
-    for i, chunk in enumerate(chunks, start=1):
-        meta = chunk.metadata
-        source = Path(meta.get("source", "")).name
-        section = meta.get("section_title", "")
-        pages = f"{meta.get('page_start', '?')}-{meta.get('page_end', '?')}"
-        topic = meta.get("topic", "")
-
-        print(f"{i}. {source} | pages {pages} | {section}")
-        if topic:
-            print(f"   Topic: {topic}")
-        print()
-@retry(wait=wait)
-def stream_answer_question(
-    question: str,
-    history: List[dict] | None = None,
-    vector_store: Chroma | None = None,
-    use_cloud: bool = True,
-    mode: str = "fast",
-    k: int = 5,
-):
-    """
-    Streams the answer token-by-token.
-
-    mode="fast"     → no rewrite/rerank, lower latency
-    mode="accurate" → rewrite + rerank, better quality but slower
-
-    Yields:
-        text tokens/chunks
-    """
-    history = history or []
-
-    if vector_store is None:
-        vector_store = get_vector_store(use_cloud=use_cloud)
-
-    if mode == "fast":
-        chunks = fetch_context_fast(vector_store, question, k=k)
-    else:
-        chunks = fetch_context(vector_store, question, history)
-
-    messages = make_rag_messages(question, history, chunks)
-
-    try:
-        response = completion(
-            model=ANSWER_MODEL,
-            messages=messages,
-        )
-    except Exception as e:
-        print("LITELLM ERROR:", repr(e))
-        raise
-
-    for event in response:
-        delta = event["choices"][0]["delta"].get("content", "")
-        if delta:
-            yield delta
 
 
 def stream_answer_with_sources(
@@ -520,7 +545,8 @@ def stream_answer_with_sources(
     vector_store: Chroma | None = None,
     use_cloud: bool = True,
     mode: str = "fast",
-    k: int = 3,
+    k: int = 5,
+    bm25_index=None
 ):
     """
     Streams answer and also returns chunks after completion.
@@ -533,9 +559,9 @@ def stream_answer_with_sources(
         vector_store = get_vector_store(use_cloud=use_cloud)
 
     if mode == "fast":
-        chunks = fetch_context_fast(vector_store, question, k=k)
+        chunks = fetch_context_fast(vector_store, question, k=k, bm25_index=bm25_index,)
     else:
-        chunks = fetch_context(vector_store, question, history)
+        chunks = fetch_context(vector_store, question, history, bm25_index=bm25_index,)
 
     messages = make_rag_messages(question, history, chunks)
 
@@ -551,32 +577,13 @@ def stream_answer_with_sources(
         delta = event["choices"][0]["delta"].get("content", "")
         if delta:
             full_answer += delta
-            print(delta, end="", flush=True)
+           
 
-    print_sources(chunks)
+    
 
     return full_answer, chunks
 
-def quick_test(question: str, use_cloud: bool = False):
-    answer, chunks = answer_question(
-        question=question,
-        use_cloud=use_cloud,
-    )
-
-    print("\nAnswer:\n")
-    print(answer)
-
-    print_sources(chunks)
-
-    return answer, chunks
 
 
-if __name__ == "__main__":
-    import argparse
 
-    parser = argparse.ArgumentParser(description="Ask your research RAG system a question.")
-    parser.add_argument("question", type=str)
-    parser.add_argument("--cloud", action="store_true", help="Use Chroma Cloud")
-    args = parser.parse_args()
-
-    quick_test(args.question, use_cloud=args.cloud)
+    

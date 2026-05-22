@@ -33,8 +33,8 @@ class Chunker:
 
     def __init__(
         self,
-        chunk_size: int = 1800,
-        chunk_overlap: int = 200,
+        chunk_size: int = 900,
+        chunk_overlap: int = 120,
     ):
         self.detector = StructureDetector()
 
@@ -68,22 +68,20 @@ class Chunker:
         cleaned_chunks = []
 
         for chunk in chunks:
-            page_start, page_end = self._extract_page_range(chunk.page_content)
-
-            if page_start != 0:
-                chunk.metadata["page_start"] = page_start
-                chunk.metadata["page_end"] = page_end
-
             chunk.page_content = clean_chunk_text(chunk.page_content)
 
             if looks_like_broken_table(chunk.page_content):
                 continue
 
-            if len(chunk.page_content.strip()) > 30:
-                chunk.metadata["contains_equation"] = (
-                    _equation_extractor.contains_equation(chunk.page_content)
-                )
-                cleaned_chunks.append(chunk)
+            if len(chunk.page_content.strip()) < 80:
+                continue
+
+            chunk.metadata["contains_equation"] = (
+                _equation_extractor.contains_equation(chunk.page_content)
+            )
+            chunk.metadata["equation_description"] = ""
+
+            cleaned_chunks.append(chunk)
 
         for i, chunk in enumerate(cleaned_chunks):
             chunk.metadata["chunk_index"] = i

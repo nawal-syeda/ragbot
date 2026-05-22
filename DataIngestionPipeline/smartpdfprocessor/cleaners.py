@@ -9,10 +9,34 @@ Handles:
 
 import re
 
-from .equation_extractor import EquationExtractor
 
-_equation_extractor = EquationExtractor()
+def remove_ocr_noise(text: str) -> str:
+    replacements = {
+        "�": "",
+        "~~_√_~~": "sqrt",
+        "_[√]": "sqrt",
+        "_·_": "·",
+        "_._": ".",
+        "_[−]_": "-",
+        "_[×]_": "×",
+    }
 
+    for bad, good in replacements.items():
+        text = text.replace(bad, good)
+
+    # Fix broken subscript-style OCR artifacts
+    text = re.sub(r"_\[(.*?)\]_", r"\1", text)
+    text = re.sub(r"_\[([^\]]+)\]", r"\1", text)
+    text = re.sub(r"\[([a-zA-Z0-9]+)\]_", r"\1", text)
+
+    # Remove isolated page numbers
+    text = re.sub(r"\n\s*\d+\s*\n", "\n", text)
+
+    # Collapse excessive spacing
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+
+    return text.strip()
 
 # ------------------------------------------------------------------ #
 # TEXT CLEANING
@@ -38,6 +62,8 @@ def clean_chunk_text(content: str) -> str:
 
     # collapse excessive newlines
     content = re.sub(r"\n{3,}", "\n\n", content)
+
+    content = remove_ocr_noise(content)
 
     return content.strip()
 

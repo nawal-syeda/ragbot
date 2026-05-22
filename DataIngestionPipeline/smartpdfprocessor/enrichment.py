@@ -32,37 +32,20 @@ logger = logging.getLogger(__name__)
 # ------------------------------------------------------------------ #
 
 LLM_MODEL = "llama-3.1-8b-instant"
-CHUNKS_PER_BATCH = 8
+CHUNKS_PER_BATCH = 4
 MAX_WORKERS = 3
-SYSTEM_PROMPT = """You generate metadata for RAG document chunks.
+SYSTEM_PROMPT = """You generate metadata for RAG document chunks. Return valid JSON only.
 
 For each chunk return:
-- chunk_index
-- section_title
-- topic
-- summary
-- equation_description
-
-Rules:
-- Keep chunk_index unchanged
-- Generate concise metadata only
-- If equations exist, explain what they compute in plain English
-- If no equations exist, equation_description should be empty
-- Return valid JSON only
+- chunk_index: integer (must match input)
+- section_title: string
+- topic: string
+- summary: string (1-2 sentences)
+- equation_description: string (if equations exist, rewrite them in clean notation AND describe what they compute in plain English. If no equations, return "none")
+- equation_rewrites: array of objects with "original" and "clean" keys. For each garbled equation in the chunk, provide the original garbled text and a clean rewrite. Empty array if no equations.
 
 Example:
-{
-  "chunks": [
-    {
-      "chunk_index": 0,
-      "section_title": "Introduction",
-      "topic": "Transformer architecture",
-      "summary": "Introduces the Transformer model based on attention mechanisms.",
-      "equation_description": ""
-    }
-  ]
-}
-"""
+{"chunks": [{"chunk_index": 0, "section_title": "Attention", "topic": "Scaled dot-product attention", "summary": "Defines the attention function.", "equation_description": "Attention(Q,K,V) = softmax(QK^T / sqrt(d_k))V — computes attention as softmax of scaled dot products multiplied by values.", "equation_rewrites": [{"original": "_Wi[Q] ∈_ R _[d]_[model] _[×][d][k]_", "clean": "W_i^Q ∈ R^{d_model × d_k}"}]}]}"""
 
 # ------------------------------------------------------------------ #
 # MODELS
@@ -72,14 +55,19 @@ SKIP_ENRICHMENT_SECTIONS = {
         "Bibliography",
         "Preamble",
         "Acknowledgements",
-        "Acknowledgments",
+        "Acknowledgments"
     }
+class EquationRewrite(BaseModel):
+    original: str = ""
+    clean: str = ""
+
 class ChunkMetadata(BaseModel):
     chunk_index: int
     section_title: str =""
     topic: str=""
     summary: str=""
     equation_description: str=""
+    equation_rewrites: list[EquationRewrite] = []
 
 
 
@@ -138,19 +126,6 @@ def enrich(
                     "Fallback to fast-tier chunks instead."
                 ) from e
 
-    missing = [
-        chunk.metadata.get("chunk_index")
-        for chunk in chunks_to_enrich
-        if not chunk.metadata.get("topic")
-        or not chunk.metadata.get("summary")
-    ]
-
-    if missing:
-        raise RuntimeError(
-            f"Rich-tier enrichment incomplete for chunks: {missing}. "
-            "Do not embed rich chunks. "
-            "Fallback to fast-tier chunks instead."
-        )
 
     logger.info(f"Enrichment done — {len(chunks_to_enrich)} enriched, {len(chunks)} total")
     return chunks
@@ -251,8 +226,7 @@ def _apply_enrichment(
         meta = enrichment_map.get(idx)
 
         if not meta:
-            logger.warning(f"No enrichment returned for chunk {idx}")
-            continue
+            raise RuntimeError(f"No enrichment returned for chunk {idx}")
 
         if not chunk.metadata.get("section_title"):
             chunk.metadata["section_title"] = meta.section_title
@@ -260,3 +234,17 @@ def _apply_enrichment(
         chunk.metadata["topic"] = meta.topic
         chunk.metadata["summary"] = meta.summary
         chunk.metadata["equation_description"] = meta.equation_description
+        
+
+        # Replace garbled equations in chunk content
+        for rewrite in meta.equation_rewrites:
+            if len(rewrite.original) < 5:
+                continue
+            if rewrite.original in chunk.page_content:
+                chunk.page_content = chunk.page_content.replace(
+                    rewrite.original, rewrite.clean
+                )
+            else:
+                logger.warning(
+                    f"Chunk {idx}: rewrite not found: '{rewrite.original[:50]}'"
+                )

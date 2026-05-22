@@ -294,6 +294,7 @@ class StructureDetector:
                 else len(text)
             )
 
+            section_block = text[match.start():end].strip()
             content = text[start:end].strip()
 
             if len(content) < 20:
@@ -302,11 +303,13 @@ class StructureDetector:
             sections.append({
                 "section_title": clean_title,
                 "content": content,
-                "page_start": self._first_page(content),
-                "page_end": self._last_page(content),
+                "page_start": self._first_page(section_block),
+                "page_end": self._last_page(section_block),
             })
+        print(f"detector.split by sec called: section = {sections}")
 
         logger.info(f"Split into {len(sections)} sections")
+        self._fill_missing_pages(sections)
         return sections
 
     def split_by_headers(self, text: str) -> List[dict]:
@@ -350,10 +353,9 @@ class StructureDetector:
             )
 
             # Skip equation-like headers
-            looks_like_equation = (
-                "=" in title
-                or "softmax" in title.lower()
-                or "max(" in title.lower()
+            looks_like_equation = bool(
+                re.match(r"^[^a-zA-Z]*=", title)          # starts with symbols then =
+                or re.match(r"^\s*\w+\s*\(.*\)\s*=", title)  # f(x) = ... pattern
             )
 
             if looks_like_equation:
@@ -367,6 +369,7 @@ class StructureDetector:
                 else len(text)
             )
 
+            section_block = text[match.start():end].strip()
             content = text[start:end].strip()
 
             if len(content) < 20:
@@ -375,11 +378,12 @@ class StructureDetector:
             sections.append({
                 "section_title": title,
                 "content": content,
-                "page_start": self._first_page(content),
-                "page_end": self._last_page(content),
+                "page_start": self._first_page(section_block),
+                "page_end": self._last_page(section_block),
             })
-
+        print(f"detector.split by headers called: section = {sections}")
         logger.info(f"Split into {len(sections)} header sections")
+        self._fill_missing_pages(sections)
         return sections
 
     # ------------------------------------------------------------------ #
@@ -393,3 +397,30 @@ class StructureDetector:
     def _last_page(self, content: str) -> int:
         markers = re.findall(r'\[Page (\d+)\]', content)
         return int(markers[-1]) if markers else 0
+
+    def _fill_missing_pages(self, sections: List[dict]) -> None:
+        # Forward pass
+        last_known = 0
+        for section in sections:
+            if section["page_start"] != 0:
+                last_known = section["page_start"]
+            elif last_known != 0:
+                section["page_start"] = last_known
+
+            if section["page_end"] != 0:
+                last_known = section["page_end"]
+            elif last_known != 0:
+                section["page_end"] = section["page_start"]
+
+        # Backward pass
+        first_known = 0
+        for section in reversed(sections):
+            if section["page_start"] != 0:
+                first_known = section["page_start"]
+            elif first_known != 0:
+                section["page_start"] = first_known
+
+            if section["page_end"] != 0:
+                first_known = section["page_end"]
+            elif first_known != 0:
+                section["page_end"] = section["page_start"]

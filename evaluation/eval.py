@@ -10,14 +10,17 @@ from implementation.answer import (
     fetch_context,
     fetch_context_fast,
     get_vector_store,
+    build_bm25_index,
 )
 
 load_dotenv(override=True)
 
 MODEL = "gpt-4.1-nano"
 
+
 # Reuse one cloud vector store connection
 vector_store = get_vector_store(use_cloud=True)
+bm25_index = build_bm25_index(vector_store)
 
 
 class RetrievalEval(BaseModel):
@@ -75,16 +78,19 @@ def evaluate_retrieval(
     mode: str = "fast",
 ) -> RetrievalEval:
     if mode == "fast":
+        
         retrieved_docs = fetch_context_fast(
             vector_store=vector_store,
             question=test.question,
             k=k,
+            bm25_index=bm25_index
         )
     else:
         retrieved_docs = fetch_context(
             vector_store=vector_store,
             question=test.question,
             history=[],
+            bm25_index=bm25_index,
         )
 
     mrr_scores = [

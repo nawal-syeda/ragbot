@@ -14,6 +14,18 @@ class EquationExtractor:
             r"^.*[=<>≤≥≈∝∈].*\(\d+\)\s*$",               # numbered equations
             r"[OΘΩ]\s*\([^)]+\)",                         # complexity
             r"[a-zA-Z_]+[\^_]\{[^}]+\}",                  # superscript/subscript
+            
+            r"_[a-zA-Z]+_\s*=\s*\S+",           # _dk_ = 64
+            r"sqrt\s*_?\w+",                      # sqrt dk
+            r"_[αβγδεϵλμσπθ]_",                  # _β_ , _ϵ_
+            r"_[a-zA-Z]+_\s*\(",                  # _P_ ( or _O_ (
+            r"_[A-Za-zα-ωΑ-Ω]+_\s*=\s*[^.\n]+",
+            r"sqrt\s*_?[A-Za-zα-ωΑ-Ω]+",
+            
+            r"_O_\s*\(",
+            r"\bO\s*\(",
+            
+            r"\b\d+\s*[·×]\s*10\d+",
         ]),
         re.MULTILINE | re.DOTALL,
     )
@@ -76,5 +88,5 @@ class EquationExtractor:
     def augment_for_embedding(self, text: str, section_title: str = "") -> str:
         description = self.describe_equations(text, section_title)
         if not description:
-            return text
-        return f"{description}\n\n{text}"
+            return ""
+        return f"{description}"

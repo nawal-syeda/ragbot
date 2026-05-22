@@ -113,6 +113,39 @@ def get_processor():
 #  INGESTION                                                           #
 # ------------------------------------------------------------------ #
 
+def prepare_chunks_for_embedding(chunks):
+    prepared = []
+
+    for chunk in chunks:
+        meta = chunk.metadata
+
+        # LLM description first, regex fallback
+        eq_desc = meta.get("equation_description", "")
+        if not eq_desc and meta.get("contains_equation"):
+            eq_desc = _equation_extractor.augment_for_embedding(
+                chunk.page_content,
+                section_title=meta.get("section_title", ""),
+            )
+
+        section = meta.get("section_title", "")
+        topic = meta.get("topic", "")
+        summary = meta.get("summary", "")
+
+        parts = []
+        if section:
+            parts.append(f"Section: {section}")
+      
+        if eq_desc:
+            parts.append(f"Equation: {eq_desc}")
+
+        if parts:
+            header = "\n".join(parts)
+            chunk.page_content = f"{header}\n\n{chunk.page_content}"
+
+        prepared.append(chunk)
+
+    return prepared
+
 def ingest_pdf(
     pdf_path: str,
     processor: SmartPDFProcessor,
@@ -163,26 +196,22 @@ def ingest_pdf(
                 "User can retry enrichment later."
             )
             return 0
-    # Step 3 — Augment equation chunks for better embedding retrieval
-    for chunk in chunks:
-        if chunk.metadata.get("contains_equation"):
-            chunk.page_content = _equation_extractor.augment_for_embedding(
-                chunk.page_content,
-                section_title=chunk.metadata.get("section_title", ""),
-            )
+    
     # Step 4 — Deduplicate (delete existing chunks for same document)
+    source = chunks[0].metadata.get("source", "")
     document_id = chunks[0].metadata.get("document_id", "")
-    if document_id:
+    if source:
         try:
-            existing = vector_store.get(where={"document_id": document_id})
+            existing = vector_store.get(where={"source": source})
             if existing and existing["ids"]:
-                logger.info(f"Found {len(existing['ids'])} existing chunks — replacing")
-                vector_store.delete(ids=existing["ids"])
+                    logger.info(f"Found {len(existing['ids'])} existing chunks — replacing")
+                    vector_store.delete(ids=existing["ids"])
         except Exception as e:
             logger.warning(f"Dedup check failed: {e} — proceeding with insert")
 
     # Step 5 — Embed and store
     embed_start = time.time()
+    chunks = prepare_chunks_for_embedding(chunks)
     vector_store.add_documents(chunks)
     logger.info(f"Embedded and stored {len(chunks)} chunks in {time.time() - embed_start:.1f}s")
 
@@ -208,9 +237,6 @@ def ingest_folder(
     tier: str = "fast",
     enrich: bool = False,
 ):
-    """
-    Processes all PDFs in a folder.
-    """
     folder = Path(folder_path)
     pdf_files = sorted(folder.glob("*.pdf"))
 
@@ -223,53 +249,24 @@ def ingest_folder(
     total_chunks = 0
     for pdf_file in pdf_files:
         try:
-            count = ingest_pdf(
+            result = ingest_pdf(
                 pdf_path=str(pdf_file),
                 processor=processor,
                 vector_store=vector_store,
                 tier=tier,
                 enrich=enrich,
             )
-            total_chunks += count or 0
+            if result:
+                total_chunks += result.get("chunk_count", 0)
         except Exception as e:
             logger.error(f"Failed to ingest {pdf_file.name}: {e}")
             continue
 
-    logger.info(f"\n{'='*60}")
-    logger.info(f"Ingestion complete — {total_chunks} chunks added from {len(pdf_files)} PDFs")
+    logger.info(f"{'='*60}")
+    logger.info(f"Done — {total_chunks} chunks from {len(pdf_files)} PDFs")
 
 
-# ------------------------------------------------------------------ #
-#  QUERY                                                               #
-# ------------------------------------------------------------------ #
 
-def quick_search(vector_store: Chroma, query: str, k: int = 5):
-    """
-    Similarity search for testing retrieval quality.
-    Returns results and prints them.
-    """
-    results = vector_store.similarity_search_with_score(query, k=k)
-
-    print(f"\nQuery: {query}")
-    print(f"Top {k} results:\n")
-
-    for doc, score in results:
-        section = doc.metadata.get("section_title", "")
-        topic = doc.metadata.get("topic", "")
-        source = Path(doc.metadata.get("source", "")).name
-        page_start = doc.metadata.get("page_start", "?")
-        page_end = doc.metadata.get("page_end", "?")
-        doc_type = doc.metadata.get("document_type", "")
-
-        print(f"  [{score:.4f}] {source} (pages {page_start}-{page_end}) [{doc_type}]")
-        if section:
-            print(f"           Section: {section}")
-        if topic:
-            print(f"           Topic: {topic}")
-        print(f"           {doc.page_content[:150]}...")
-        print()
-
-    return results
 
 
 # ------------------------------------------------------------------ #
@@ -315,9 +312,7 @@ def main():
     elif args.folder:
         ingest_folder(args.folder, processor, vector_store, args.tier, args.enrich)
 
-    # Query
-    if args.query:
-        quick_search(vector_store, args.query)
+   
 
 
 if __name__ == "__main__":
