@@ -10,14 +10,14 @@ import gradio as gr
 from pathlib import Path
 from dotenv import load_dotenv
 
-from implementation.answer import (
+from core.answer import (
     answer_question,
-    get_vector_store,
-    build_bm25_index,
+    get_vector_store,   
     RetrievedChunk,
 )
-from DataIngestionPipeline.smartpdfprocessor import SmartPDFProcessor
-from implementation.ingest import prepare_chunks_for_embedding
+from core.vector_store import build_bm25_index
+from ingestion.smartpdfprocessor import SmartPDFProcessor
+from ingestion.ingest import prepare_chunks_for_embedding
 
 load_dotenv(override=True)
 

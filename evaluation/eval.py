@@ -5,13 +5,14 @@ from litellm import completion
 from dotenv import load_dotenv
 
 from evaluation.test import TestQuestion, load_tests
-from implementation.answer import (
+from core.answer import (
     answer_question,
     fetch_context,
     fetch_context_fast,
     get_vector_store,
-    build_bm25_index,
+   
 )
+from core.vector_store import  build_bm25_index
 
 load_dotenv(override=True)
 

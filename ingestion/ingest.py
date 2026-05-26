@@ -12,20 +12,24 @@ Functions can be used from notebooks, FastAPI, or any Python code.
 Terminal argparse is a convenience wrapper around the same functions.
 """
 
+import sys
+from pathlib import Path
+root = Path(__file__).parent.parent
+print(f"Adding to path: {root}")
+sys.path.insert(0, str(root))
+from pathlib import Path
+
 import argparse
 import logging
 import os
 import time
-import chromadb
-from pathlib import Path
 from dotenv import load_dotenv
 
-from langchain_openai import OpenAIEmbeddings
 from langchain_chroma import Chroma
-
-from DataIngestionPipeline.smartpdfprocessor import SmartPDFProcessor
-from DataIngestionPipeline.smartpdfprocessor.enrichment import enrich as enrich_chunks
-from DataIngestionPipeline.smartpdfprocessor.equation_extractor import EquationExtractor
+from core.vector_store import get_vector_store
+from ingestion.smartpdfprocessor import SmartPDFProcessor
+from ingestion.smartpdfprocessor.enrichment import enrich as enrich_chunks
+from ingestion.smartpdfprocessor.equation_extractor import EquationExtractor
 
 _equation_extractor = EquationExtractor()
 
@@ -49,49 +53,9 @@ EMBEDDING_MODEL = "text-embedding-3-small"
 COLLECTION_NAME = "research_brain"
 
 
-# ------------------------------------------------------------------ #
-#  EMBEDDING MODEL                                                     #
-# ------------------------------------------------------------------ #
-
-def get_embedding_model():
-    """
-    OpenAI text-embedding-3-small.
-    $0.02 per 1M tokens — pennies for entire books.
-    """
-    logger.info("Loading OpenAI embedding model...")
-    return OpenAIEmbeddings(
-        model=EMBEDDING_MODEL,
-        api_key=OPENAI_API_KEY,
-    )
 
 
-# ------------------------------------------------------------------ #
-#  VECTOR STORE                                                        #
-# ------------------------------------------------------------------ #
 
-def get_vector_store(embeddings):
-    """
-    Returns a ChromaDB Cloud vector store.
-    Raises if credentials are missing.
-    """
-    if not CHROMA_TENANT or not CHROMA_API_KEY:
-        raise EnvironmentError(
-            "ChromaDB Cloud credentials missing. Set CHROMA_TENANT and CHROMA_API_KEY in .env"
-        )
-
-    logger.info(f"Connecting to ChromaDB Cloud — tenant: {CHROMA_TENANT}, db: {CHROMA_DATABASE}")
-    client = chromadb.CloudClient(
-        tenant=CHROMA_TENANT,
-        database=CHROMA_DATABASE,
-        api_key=CHROMA_API_KEY,
-    )
-    vector_store = Chroma(
-        client=client,
-        collection_name=COLLECTION_NAME,
-        embedding_function=embeddings,
-    )
-    logger.info(f"ChromaDB ready — collection: {COLLECTION_NAME}")
-    return vector_store
 
 
 # ------------------------------------------------------------------ #
@@ -119,7 +83,6 @@ def prepare_chunks_for_embedding(chunks):
     for chunk in chunks:
         meta = chunk.metadata
 
-        # LLM description first, regex fallback
         eq_desc = meta.get("equation_description", "")
         if not eq_desc and meta.get("contains_equation"):
             eq_desc = _equation_extractor.augment_for_embedding(
@@ -128,13 +91,13 @@ def prepare_chunks_for_embedding(chunks):
             )
 
         section = meta.get("section_title", "")
-        topic = meta.get("topic", "")
-        summary = meta.get("summary", "")
+        title = meta.get("title", "") or Path(meta.get("source", "")).stem
 
         parts = []
+        if title:
+            parts.append(f"Paper: {title}")
         if section:
             parts.append(f"Section: {section}")
-      
         if eq_desc:
             parts.append(f"Equation: {eq_desc}")
 
@@ -183,7 +146,7 @@ def ingest_pdf(
     logger.info(f"Produced {len(chunks)} chunks in {time.time() - start:.1f}s")
 
     # Step 2 — Optional enrichment
-    if enrich:
+    if enrich and tier != "rich":
         logger.info("Enriching with semantic metadata...")
         enrich_start = time.time()
         try:
@@ -294,19 +257,14 @@ def main():
     parser.add_argument("--folder", type=str, help="Path to a folder of PDFs")
     parser.add_argument("--tier", type=str, default="fast", choices=["fast", "rich"])
     parser.add_argument("--enrich", action="store_true", help="Run LLM metadata enrichment")
-    parser.add_argument("--query", type=str, help="Quick test query after ingestion")
-    parser.add_argument("--local", action="store_true", help=argparse.SUPPRESS)  # removed: local SQLite no longer supported
     args = parser.parse_args()
 
-    if not args.pdf and not args.folder and not args.query:
-        parser.error("Provide --pdf, --folder, or --query")
+    if not args.pdf and not args.folder:
+        parser.error("Provide --pdf or --folder")
 
-    # Initialize
-    embeddings = get_embedding_model()
-    vector_store = get_vector_store(embeddings)
+    vector_store = get_vector_store(use_cloud=True)
     processor = get_processor()
 
-    # Ingest
     if args.pdf:
         ingest_pdf(args.pdf, processor, vector_store, args.tier, args.enrich)
     elif args.folder:

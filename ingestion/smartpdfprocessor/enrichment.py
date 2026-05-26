@@ -18,7 +18,7 @@ import logging
 from typing import List
 
 from groq import Groq
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from langchain_core.documents import Document
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from .equation_extractor import EquationExtractor
@@ -61,13 +61,20 @@ class EquationRewrite(BaseModel):
     original: str = ""
     clean: str = ""
 
+
+
 class ChunkMetadata(BaseModel):
     chunk_index: int
-    section_title: str =""
-    topic: str=""
-    summary: str=""
-    equation_description: str=""
+    section_title: str = ""
+    topic: str = ""
+    summary: str = ""
+    equation_description: str = ""
     equation_rewrites: list[EquationRewrite] = []
+
+    @field_validator("equation_description", "section_title", "topic", "summary", mode="before")
+    @classmethod
+    def coerce_none_to_str(cls, v):
+        return "" if v is None else str(v)
 
 
 
