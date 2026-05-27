@@ -91,11 +91,8 @@ def prepare_chunks_for_embedding(chunks):
             )
 
         section = meta.get("section_title", "")
-        title = meta.get("title", "") or Path(meta.get("source", "")).stem
 
         parts = []
-        if title:
-            parts.append(f"Paper: {title}")
         if section:
             parts.append(f"Section: {section}")
         if eq_desc:
@@ -114,26 +111,14 @@ def ingest_pdf(
     processor: SmartPDFProcessor,
     vector_store: Chroma,
     tier: str = "fast",
-    enrich: bool = False,
-):
-    """
-    Processes a single PDF and adds chunks to ChromaDB.
-
-    Args:
-        pdf_path:      path to the PDF file
-        processor:     SmartPDFProcessor instance
-        vector_store:  ChromaDB vector store
-        tier:          "fast" or "rich"
-        enrich:        whether to run LLM metadata enrichment (needs Groq key)
-    """
+) -> dict | None:
     pdf_path = str(pdf_path)
     filename = Path(pdf_path).name
-    logger.info(f"\n{'='*60}")
-    logger.info(f"Ingesting: {filename} (tier={tier}, enrich={enrich})")
+    logger.info(f"{'='*60}")
+    logger.info(f"Ingesting: {filename} (tier={tier})")
 
     start = time.time()
 
-    # Step 1 — Process PDF
     if tier == "fast":
         chunks = processor.process_pdf_fast(pdf_path)
     else:
@@ -141,44 +126,28 @@ def ingest_pdf(
 
     if not chunks:
         logger.warning(f"No chunks produced for {filename} — skipping")
-        return 0
+        return None
 
     logger.info(f"Produced {len(chunks)} chunks in {time.time() - start:.1f}s")
 
-    # Step 2 — Optional enrichment
-    if enrich and tier != "rich":
-        logger.info("Enriching with semantic metadata...")
-        enrich_start = time.time()
-        try:
-            chunks = enrich_chunks(chunks, processor.groq_client, show_progress=True)
-            logger.info(f"Enrichment done in {time.time() - enrich_start:.1f}s")
-        except Exception as e:
-            logger.error(f"Enrichment failed: {e}")
-            logger.warning(
-                "Rich-tier embedding skipped. Existing fast-tier chunks can still be used. "
-                "User can retry enrichment later."
-            )
-            return 0
-    
-    # Step 4 — Deduplicate (delete existing chunks for same document)
+    # Deduplicate — delete existing chunks for same source
     source = chunks[0].metadata.get("source", "")
     document_id = chunks[0].metadata.get("document_id", "")
     if source:
         try:
             existing = vector_store.get(where={"source": source})
             if existing and existing["ids"]:
-                    logger.info(f"Found {len(existing['ids'])} existing chunks — replacing")
-                    vector_store.delete(ids=existing["ids"])
+                logger.info(f"Found {len(existing['ids'])} existing chunks — replacing")
+                vector_store.delete(ids=existing["ids"])
         except Exception as e:
             logger.warning(f"Dedup check failed: {e} — proceeding with insert")
 
-    # Step 5 — Embed and store
+    # Embed and store
     embed_start = time.time()
     chunks = prepare_chunks_for_embedding(chunks)
     vector_store.add_documents(chunks)
     logger.info(f"Embedded and stored {len(chunks)} chunks in {time.time() - embed_start:.1f}s")
 
-    # Summary
     total_time = time.time() - start
     logger.info(f"Done: {filename} — {len(chunks)} chunks in {total_time:.1f}s")
     _print_sample(chunks[0])
@@ -256,7 +225,6 @@ def main():
     parser.add_argument("--pdf", type=str, help="Path to a single PDF")
     parser.add_argument("--folder", type=str, help="Path to a folder of PDFs")
     parser.add_argument("--tier", type=str, default="fast", choices=["fast", "rich"])
-    parser.add_argument("--enrich", action="store_true", help="Run LLM metadata enrichment")
     args = parser.parse_args()
 
     if not args.pdf and not args.folder:
@@ -266,10 +234,9 @@ def main():
     processor = get_processor()
 
     if args.pdf:
-        ingest_pdf(args.pdf, processor, vector_store, args.tier, args.enrich)
+        ingest_pdf(args.pdf, processor, vector_store, args.tier)
     elif args.folder:
-        ingest_folder(args.folder, processor, vector_store, args.tier, args.enrich)
-
+        ingest_folder(args.folder, processor, vector_store, args.tier)
    
 
 
